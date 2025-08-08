@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>슈퍼노BAR 그림판</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #f0f0f0;
+      font-family: sans-serif;
+    }
+    #top {
+      padding: 10px;
+      background: white;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid #ccc;
+    }
+    #canvas {
+      display: block;
+      width: 100vw;
+      height: calc(100vh - 100px);
+      background: white;
+      cursor: crosshair;
+    }
+    .active {
+      background-color: black;
+      color: white;
+    }
+    .inactive {
+      background-color: lightgray;
+      color: black;
+    }
+    .label-group {
+      display: flex;
+      flex-direction: column;
+      font-size: 12px;
+      align-items: center;
+    }
+    #noticeBar {
+      background: #ffeeba;
+      padding: 10px;
+      text-align: center;
+      font-weight: bold;
+      font-size: 20px;
+      border-bottom: 1px solid #ccc;
+    }
+  </style>
+</head>
+<body>
+  <div id="noticeBar">공지 없음</div>
+  <div id="top">
+    <strong>🖌️ 슈퍼노BAR 그림판</strong>
+    <input type="color" id="colorPicker">
+    <div class="label-group">
+      <label>브러시</label>
+      <input type="range" id="brushSize" min="1" max="50" value="2">
+    </div>
+    <button id="eraser" class="inactive">지우개</button>
+    <div class="label-group">
+      <label>지우개</label>
+      <input type="range" id="eraserSize" min="1" max="50" value="10">
+    </div>
+    <button id="clearAll" style="display:none">전체 그림 지우기</button>
+    <input id="noticeInput" placeholder="공지 입력" style="display:none">
+    <button id="setNotice" style="display:none">공지 등록</button>
+  </div>
+  <canvas id="canvas"></canvas>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getDatabase, ref, push, remove, onChildAdded, onValue, get, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyAbsK6q3vwTfTUgupxjZuyDWtq618OavqA",
+      authDomain: "syupeonobar.firebaseapp.com",
+      projectId: "syupeonobar",
+      storageBucket: "syupeonobar.firebasestorage.app",
+      messagingSenderId: "1066429720361",
+      appId: "1:1066429720361:web:e26648484fc8f4905d3938"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    const drawRef = ref(db, "drawings");
+    const noticeRef = ref(db, "notice");
+
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    let width = canvas.width = window.innerWidth;
+    let height = canvas.height = window.innerHeight - 100;
+
+    let scale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    const userId = crypto.randomUUID();
+
+    function screenToCanvas(x, y) {
+      return {
+        x: (x - offsetX) / scale,
+        y: (y - offsetY) / scale
+      };
+    }
+    function canvasToScreen(x, y) {
+      return {
+        x: x * scale + offsetX,
+        y: y * scale + offsetY
+      };
+    }
+
+    let isDrawing = false;
+    let isPanning = false;
+    let panStartX = 0;
+    let panStartY = 0;
+    let lastX = 0, lastY = 0;
+    let brushColor = "#000000";
+    let eraserMode = false;
+    let eraserSize = 10;
+    let brushSize = 2;
+
+    document.getElementById("colorPicker").oninput = e => brushColor = e.target.value;
+    document.getElementById("eraserSize").oninput = e => eraserSize = parseInt(e.target.value);
+    document.getElementById("brushSize").oninput = e => brushSize = parseInt(e.target.value);
+
+    document.getElementById("eraser").onclick = () => {
+      eraserMode = !eraserMode;
+      const btn = document.getElementById("eraser");
+      btn.className = eraserMode ? "active" : "inactive";
+    };
+
+    canvas.addEventListener("pointerdown", e => {
+      if (e.button === 0) {
+        const pos = screenToCanvas(e.offsetX, e.offsetY);
+        lastX = pos.x;
+        lastY = pos.y;
+        isDrawing = true;
+      } else if (e.button === 2 && e.shiftKey) {
+        isPanning = true;
+        panStartX = e.clientX;
+        panStartY = e.clientY;
+      }
+    });
+
+    canvas.addEventListener("pointermove", e => {
+      if (isDrawing) {
+        const pos = screenToCanvas(e.offsetX, e.offsetY);
+        const pressure = e.pressure || 0.5; // 마우스는 pressure 없음
+        const width = eraserMode ? eraserSize : brushSize * pressure;
+        const line = {
+          x1: lastX,
+          y1: lastY,
+          x2: pos.x,
+          y2: pos.y,
+          color: eraserMode ? "#ffffff" : brushColor,
+          width,
+          userId
+        };
+        push(drawRef, line);
+        lastX = pos.x;
+        lastY = pos.y;
+      } else if (isPanning) {
+        const dx = e.clientX - panStartX;
+        const dy = e.clientY - panStartY;
+        panStartX = e.clientX;
+        panStartY = e.clientY;
+        offsetX += dx;
+        offsetY += dy;
+        redrawAll();
+      }
+    });
+
+    canvas.addEventListener("pointerup", () => {
+      isDrawing = false;
+      isPanning = false;
+    });
+
+    canvas.addEventListener("pointerleave", () => {
+      isDrawing = false;
+      isPanning = false;
+    });
+
+    canvas.addEventListener("contextmenu", e => {
+      if (!e.shiftKey) e.preventDefault();
+    });
+
+    const allDrawings = [];
+    function drawLine(d) {
+      const p1 = canvasToScreen(d.x1, d.y1);
+      const p2 = canvasToScreen(d.x2, d.y2);
+      ctx.strokeStyle = d.color;
+      ctx.lineWidth = d.width || 2;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+    function redrawAll() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      allDrawings.forEach(drawLine);
+    }
+
+    onChildAdded(drawRef, snap => {
+      const val = snap.val();
+      allDrawings.push(val);
+      drawLine(val);
+    });
+
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const mouse = screenToCanvas(e.offsetX, e.offsetY);
+        const zoom = e.deltaY < 0 ? 1.1 : 0.9;
+        scale *= zoom;
+        const newScreen = canvasToScreen(mouse.x, mouse.y);
+        offsetX += e.offsetX - newScreen.x;
+        offsetY += e.offsetY - newScreen.y;
+        redrawAll();
+      } else {
+        offsetY -= e.deltaY;
+        redrawAll();
+      }
+    }, { passive: false });
+
+    document.getElementById("clearAll").onclick = async () => {
+      const snap = await get(drawRef);
+      if (!snap.exists()) return;
+      for (const child of Object.entries(snap.val())) {
+        await remove(ref(db, `drawings/${child[0]}`));
+      }
+      allDrawings.length = 0;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+
+    onValue(noticeRef, snap => {
+      document.getElementById("noticeBar").textContent = snap.val() || "공지 없음";
+    });
+
+    document.getElementById("setNotice").onclick = () => {
+      const text = document.getElementById("noticeInput").value;
+      if (text.trim()) set(noticeRef, text);
+    };
+
+    if (location.hash === "#host") {
+      document.getElementById("clearAll").style.display = "inline";
+      document.getElementById("setNotice").style.display = "inline";
+      document.getElementById("noticeInput").style.display = "inline";
+    }
+
+    window.addEventListener("resize", () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight - 100;
+      redrawAll();
+    });
+  </script>
+</body>
+</html>
